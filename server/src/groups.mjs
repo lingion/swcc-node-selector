@@ -512,11 +512,19 @@ export class GroupBuilder {
         enable: true,
         listen: '0.0.0.0:1053',
         ipv6: false,
-        'enhanced-mode': 'fake-ip',
+        // redir-host returns real IPs, so apps that bypass the proxy (per-UID
+        // direct lists) still resolve foreign domains correctly. Foreign
+        // answers poisoned by domestic resolvers are replaced via the DoH
+        // fallback, which is itself routed through the proxy.
+        'enhanced-mode': 'redir-host',
         'fake-ip-range': '198.18.0.1/16',
-        'fake-ip-filter': ['*.lan', 'localhost.ptlogin2.qq.com'],
+        // Mainland domains always resolve to real IPs so direct/bypassed apps connect.
+        'fake-ip-filter': ['geosite:cn', '*.lan', 'localhost.ptlogin2.qq.com'],
         nameserver: ['223.5.5.5', '119.29.29.29'],
         'proxy-server-nameserver': ['223.5.5.5', '119.29.29.29'],
+        'respect-rules': true,
+        fallback: ['https://1.1.1.1/dns-query', 'https://dns.google/dns-query'],
+        'fallback-filter': { geoip: true, 'geoip-code': 'CN' },
       },
       proxies: activeNodes,
       'proxy-groups': proxyGroups,

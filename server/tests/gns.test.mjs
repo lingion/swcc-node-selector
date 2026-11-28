@@ -495,6 +495,22 @@ test('All url-test and fallback groups are eager (lazy: false) so background hea
   }
 });
 
+
+test('DNS keeps real IPs for mainland domains and uses an overseas DoH fallback against poisoned answers', () => {
+  const cfg = GroupBuilder.buildFromProbedNodes([{
+    success: true, egress_ip: '1.2.3.4', country_code: 'SG', city: 'Singapore', asn: 14061,
+    facility_name: 'DigitalOcean', facility_confidence: 'A', gemini_status: 'PASS',
+    gemini_tier: 'STRICT', antigravity_tier: 'STRICT', google_tier: 'STRICT', claude_tier: 'STRICT', gpt_tier: 'STRICT',
+    meta: { proxyDict: { name: 'sg', type: 'hysteria2', server: '1.2.3.4', port: 443, password: 'p' } },
+  }]);
+  assert.equal(cfg.dns['enhanced-mode'], 'redir-host');
+  assert.equal(cfg.dns['fake-ip-filter'][0], 'geosite:cn');
+  assert.equal(cfg.dns['respect-rules'], true);
+  assert.ok(cfg.dns.fallback.some((u) => u.startsWith('https://')));
+  assert.deepEqual(cfg.dns['fallback-filter'], { geoip: true, 'geoip-code': 'CN' });
+  assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
+});
+
 test('SingBoxBuilder aligns protocols, 3-layer groups, fail-closed pools, and 1.12+ DNS/route schema', () => {
   const probed = [
     {
