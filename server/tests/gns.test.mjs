@@ -470,6 +470,31 @@ test('Generated config exposes transparent proxy ports and domain sniffer for mo
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
 
+
+test('All url-test and fallback groups are eager (lazy: false) so background health checks run without UI interaction', () => {
+  const cfg = GroupBuilder.buildFromProbedNodes([{
+    success: true,
+    egress_ip: '1.2.3.4',
+    country_code: 'SG',
+    city: 'Singapore',
+    asn: 14061,
+    facility_name: 'DigitalOcean',
+    facility_confidence: 'A',
+    gemini_status: 'PASS',
+    gemini_tier: 'STRICT',
+    antigravity_tier: 'STRICT',
+    google_tier: 'STRICT',
+    claude_tier: 'STRICT',
+    gpt_tier: 'STRICT',
+    meta: { proxyDict: { name: 'sg', type: 'hysteria2', server: '1.2.3.4', port: 443, password: 'p' } },
+  }]);
+  const timed = cfg['proxy-groups'].filter((g) => g.type === 'url-test' || g.type === 'fallback');
+  assert.ok(timed.length > 0);
+  for (const g of timed) {
+    assert.equal(g.lazy, false, `group ${g.name} must set lazy: false`);
+  }
+});
+
 test('SingBoxBuilder aligns protocols, 3-layer groups, fail-closed pools, and 1.12+ DNS/route schema', () => {
   const probed = [
     {

@@ -39,7 +39,7 @@ export class GroupBuilder {
       },
       {
         name: autoName,
-        type: 'url-test',
+        type: 'url-test', lazy: false,
         url: 'http://cp.cloudflare.com/generate_204',
         interval: 300,
         tolerance: 50,
@@ -47,7 +47,7 @@ export class GroupBuilder {
       },
       {
         name: fallbackName,
-        type: 'fallback',
+        type: 'fallback', lazy: false,
         url: 'http://cp.cloudflare.com/generate_204',
         interval: 300,
         proxies: pool,
@@ -66,8 +66,8 @@ export class GroupBuilder {
       : ['节点选择', '自动选择', strictName];
     return [
       { name: prefix, type: 'select', proxies: top },
-      { name: autoName, type: 'url-test', url: 'http://cp.cloudflare.com/generate_204', interval: 300, tolerance: 50, proxies: strictPool },
-      { name: fbName, type: 'fallback', url: 'http://cp.cloudflare.com/generate_204', interval: 300, proxies: strictPool },
+      { name: autoName, type: 'url-test', lazy: false, url: 'http://cp.cloudflare.com/generate_204', interval: 300, tolerance: 50, proxies: strictPool },
+      { name: fbName, type: 'fallback', lazy: false, url: 'http://cp.cloudflare.com/generate_204', interval: 300, proxies: strictPool },
       { name: strictName, type: 'select', proxies: strictPool },
       { name: nonStrictName, type: 'select', proxies: ['REJECT'] },
     ];
@@ -102,7 +102,7 @@ export class GroupBuilder {
       },
       {
         name: autoName,
-        type: 'url-test',
+        type: 'url-test', lazy: false,
         url: 'http://cp.cloudflare.com/generate_204',
         interval: 300,
         tolerance: 50,
@@ -110,7 +110,7 @@ export class GroupBuilder {
       },
       {
         name: fbName,
-        type: 'fallback',
+        type: 'fallback', lazy: false,
         url: 'http://cp.cloudflare.com/generate_204',
         interval: 300,
         proxies: strictPool,
@@ -239,7 +239,7 @@ export class GroupBuilder {
       },
       {
         name: '自动选择',
-        type: 'url-test',
+        type: 'url-test', lazy: false,
         url: 'http://cp.cloudflare.com/generate_204',
         interval: 300,
         tolerance: 50,
@@ -247,7 +247,7 @@ export class GroupBuilder {
       },
       {
         name: '故障转移',
-        type: 'fallback',
+        type: 'fallback', lazy: false,
         url: 'http://cp.cloudflare.com/generate_204',
         interval: 300,
         proxies: [...allProxyNames],
@@ -289,7 +289,7 @@ export class GroupBuilder {
       const label = COUNTRY_DISPLAY[cc] || cc;
       proxyGroups.push({
         name: `${label} (实测出口)`,
-        type: 'url-test',
+        type: 'url-test', lazy: false,
         url: 'http://cp.cloudflare.com/generate_204',
         interval: 300,
         tolerance: 50,
