@@ -15,6 +15,16 @@ const COUNTRY_DISPLAY = {
   CA: '加拿大',
 };
 
+// Both kernels probe with HTTP HEAD. gstatic answers HEAD 204.
+// sing-box urltest never inspects the HTTP status, so a 403
+// "unsupported_country" node still counts as alive here; the server-side
+// probe is what keeps blocked nodes out of the strict pools.
+const HEALTH_NEUTRAL = 'https://www.gstatic.com/generate_204';
+const URLTEST_INTERVAL = '5m';
+// sing-box stops urltest after idle_timeout without traffic. Keep it equal to
+// interval so background health checks never go idle.
+const URLTEST_IDLE_TIMEOUT = '5m';
+
 const SRS_HOST = 'cdn.jsdelivr.net';
 const SRS_BASE = ['https', '://', SRS_HOST, '/gh/MetaCubeX/meta-rules-dat@sing/geo'].join('');
 
@@ -191,37 +201,55 @@ export class SingBoxBuilder {
         type: 'urltest',
         tag: autoName,
         outbounds: [...allNodes],
-        url: 'http://cp.cloudflare.com/generate_204',
-        interval: '5m',
+        url: HEALTH_NEUTRAL,
+        interval: URLTEST_INTERVAL,
+        idle_timeout: URLTEST_IDLE_TIMEOUT,
         tolerance: 50,
       },
     ];
   }
 
-  static _buildHardServiceGroups(prefix, strictList) {
+  static _buildHardServiceGroups(prefix, strictList, nonStrictList) {
     const autoName = `${prefix}-严选自动`;
+    const fbName = `${prefix}-严选故障转移`;
     const strictName = `${prefix}-严选`;
+    const nonStrictName = `${prefix}-非严选`;
     if (strictList.length > 0) {
       return [
         {
           type: 'selector',
           tag: prefix,
-          outbounds: [strictName, autoName, '节点选择', '自动选择'],
-          default: strictName,
+          outbounds: [autoName, fbName, strictName, nonStrictName, '节点选择', '自动选择'],
+          default: autoName,
         },
         {
           type: 'urltest',
           tag: autoName,
           outbounds: [...strictList],
-          url: 'http://cp.cloudflare.com/generate_204',
-          interval: '5m',
+          url: HEALTH_NEUTRAL,
+          interval: URLTEST_INTERVAL,
+          idle_timeout: URLTEST_IDLE_TIMEOUT,
           tolerance: 50,
+        },
+        // sing-box has no fallback group; a selector that defaults to the
+        // first live member approximates it.
+        {
+          type: 'selector',
+          tag: fbName,
+          outbounds: [...strictList],
+          default: strictList[0],
         },
         {
           type: 'selector',
           tag: strictName,
           outbounds: [...strictList],
           default: strictList[0],
+        },
+        {
+          type: 'selector',
+          tag: nonStrictName,
+          outbounds: nonStrictList.length > 0 ? [...nonStrictList] : ['自动选择'],
+          default: nonStrictList.length > 0 ? nonStrictList[0] : '自动选择',
         },
       ];
     }
@@ -251,15 +279,19 @@ export class SingBoxBuilder {
         {
           type: 'selector',
           tag: prefix,
-          outbounds: [autoName, strictName, nonStrictName],
+          // Mirror mihomo: auto first, manual strict and non-strict as
+          // overrides, general groups as a last resort so the user is never
+          // locked into a pool that is currently all-dead.
+          outbounds: [autoName, strictName, nonStrictName, '节点选择', '自动选择'],
           default: autoName,
         },
         {
           type: 'urltest',
           tag: autoName,
           outbounds: [...strictList],
-          url: 'http://cp.cloudflare.com/generate_204',
-          interval: '5m',
+          url: HEALTH_NEUTRAL,
+          interval: URLTEST_INTERVAL,
+        idle_timeout: URLTEST_IDLE_TIMEOUT,
           tolerance: 50,
         },
         {
@@ -304,7 +336,13 @@ export class SingBoxBuilder {
     const googleStrictNodes = [];
     const googleFallbackNodes = [];
     const claudeStrictNodes = [];
+    const claudeNonStrictNodes = [];
     const gptStrictNodes = [];
+    const gptNonStrictNodes = [];
+    const nodeCountry = new Map();
+    // Same region lists as GroupBuilder (see groups.mjs for sources).
+    const OPENAI_BLOCKED = new Set(['CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'BY', 'VE', 'CU', 'SY']);
+    const ANTHROPIC_BLOCKED = new Set(['CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'BY', 'VE', 'CU', 'SY']);
     const countryGroups = new Map();
     const facilityGroups = new Map();
     const asnGroups = new Map();
@@ -341,6 +379,7 @@ export class SingBoxBuilder {
 
       seenNames.add(baseName);
       proxyOutbounds.push(converted);
+      nodeCountry.set(baseName, String(cc).toUpperCase());
 
       if (!countryGroups.has(cc)) countryGroups.set(cc, []);
       countryGroups.get(cc).push(baseName);
@@ -381,11 +420,14 @@ export class SingBoxBuilder {
       if (googleTier === 'STRICT') googleStrictNodes.push(baseName);
       else if (googleTier === 'FALLBACK') googleFallbackNodes.push(baseName);
 
+      const ccUpper = nodeCountry.get(baseName);
       const claudeTier = res.claude_tier || res.gemini_details?.claude_tier || 'FAIL';
       if (claudeTier === 'STRICT') claudeStrictNodes.push(baseName);
+      else if (!ANTHROPIC_BLOCKED.has(ccUpper)) claudeNonStrictNodes.push(baseName);
 
       const gptTier = res.gpt_tier || res.gemini_details?.gpt_tier || 'FAIL';
       if (gptTier === 'STRICT') gptStrictNodes.push(baseName);
+      else if (!OPENAI_BLOCKED.has(ccUpper)) gptNonStrictNodes.push(baseName);
     }
 
     const allProxyTags = proxyOutbounds.map((o) => o.tag);
@@ -393,8 +435,9 @@ export class SingBoxBuilder {
       throw new Error('Zero nodes passed real egress IP probing for sing-box');
     }
 
-    const nonHkNodes = allProxyTags.filter((n) => !n.startsWith('HK-'));
-    const aiPool = nonHkNodes.length > 0 ? nonHkNodes : allProxyTags;
+    const AI_BLOCKED = new Set([...OPENAI_BLOCKED, ...ANTHROPIC_BLOCKED]);
+    const aiPool = allProxyTags.filter((n) => !AI_BLOCKED.has(nodeCountry.get(n)));
+    const aiPoolSafe = aiPool.length > 0 ? aiPool : allProxyTags;
 
     const agBuilt = SingBoxBuilder._buildTieredServiceGroups('AntiGravity', agStrictNodes, agFallbackNodes);
     const geminiBuilt = SingBoxBuilder._buildTieredServiceGroups('Gemini', geminiStrictNodes, geminiFallbackNodes);
@@ -411,22 +454,23 @@ export class SingBoxBuilder {
         type: 'urltest',
         tag: '自动选择',
         outbounds: [...allProxyTags],
-        url: 'http://cp.cloudflare.com/generate_204',
-        interval: '5m',
+        url: HEALTH_NEUTRAL,
+        interval: URLTEST_INTERVAL,
+        idle_timeout: URLTEST_IDLE_TIMEOUT,
         tolerance: 50,
       },
       ...agBuilt.groups,
       ...geminiBuilt.groups,
       ...googleBuilt.groups,
-      ...SingBoxBuilder._buildHardServiceGroups('Claude', claudeStrictNodes),
-      ...SingBoxBuilder._buildHardServiceGroups('GPT', gptStrictNodes),
+      ...SingBoxBuilder._buildHardServiceGroups('Claude', claudeStrictNodes, claudeNonStrictNodes),
+      ...SingBoxBuilder._buildHardServiceGroups('GPT', gptStrictNodes, gptNonStrictNodes),
       ...SingBoxBuilder._buildGeneralServiceGroup('微软', allProxyTags),
       ...SingBoxBuilder._buildGeneralServiceGroup('Apple', allProxyTags),
       ...SingBoxBuilder._buildGeneralServiceGroup('FCM', allProxyTags, ['国内直连']),
       {
         type: 'selector',
         tag: 'AI-Other',
-        outbounds: ['节点选择', '自动选择', ...aiPool],
+        outbounds: ['节点选择', '自动选择', ...aiPoolSafe],
         default: '节点选择',
       },
       {
@@ -455,8 +499,9 @@ export class SingBoxBuilder {
         type: 'urltest',
         tag: `${label} (实测出口)`,
         outbounds: list,
-        url: 'http://cp.cloudflare.com/generate_204',
-        interval: '5m',
+        url: HEALTH_NEUTRAL,
+        interval: URLTEST_INTERVAL,
+        idle_timeout: URLTEST_IDLE_TIMEOUT,
         tolerance: 50,
       });
     }
@@ -585,7 +630,23 @@ export class SingBoxBuilder {
           'chatgpt.com',
           'oaistatic.com',
           'oaiusercontent.com',
+          'oaistatsig.com',
           'chat.com',
+        ],
+        outbound: 'GPT',
+      },
+      // Login, Turnstile and WorkOS SSO must egress from the same IP as the app.
+      {
+        domain: [
+          'auth0.openai.com',
+          'cdn.workos.com',
+          'setup.workos.com',
+          'forwarder.workos.com',
+          'frontend-apps-multi-region.workos.com',
+          'images.workoscdn.com',
+          'challenges.cloudflare.com',
+          'client-api.arkoselabs.com',
+          'openai-api.arkoselabs.com',
         ],
         outbound: 'GPT',
       },
@@ -703,6 +764,8 @@ export class SingBoxBuilder {
             server: '223.5.5.5',
             server_port: 53,
           },
+          // Foreign names resolved over DoH through the proxy: domestic
+          // resolvers return poisoned answers for blocked domains.
           {
             type: 'https',
             tag: 'dns-remote',

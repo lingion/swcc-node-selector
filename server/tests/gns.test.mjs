@@ -313,8 +313,10 @@ test('Domestic, Microsoft, Apple, FCM and Claude rules are isolated and ordered 
   assert.ok(google > claude && google > microsoft && google > apple && google > fcm);
   assert.ok(index('GEOIP,CN,国内直连') > google);
   assert.equal(cfg['proxy-groups'].find((g) => g.name === 'Claude-严选').proxies.length, 1);
+  // The only node here is Claude STRICT, so the non-strict pool is empty and
+  // must fail closed to REJECT rather than leak unverified nodes.
   assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude-非严选').proxies, ['REJECT']);
-  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['Claude-严选自动', 'Claude-严选故障转移', 'Claude-严选', '节点选择', '自动选择']);
+  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['Claude-严选自动', 'Claude-严选故障转移', 'Claude-严选', 'Claude-非严选', '节点选择', '自动选择']);
   assert.equal(cfg['proxy-groups'].find((g) => g.name === 'FCM').proxies[0], '国内直连');
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
@@ -335,7 +337,8 @@ test('Claude top-level group falls back to general selection when Claude strict 
     claude_tier: 'FAIL',
     meta: { proxyDict: { name: 'au', type: 'vless', server: '16.179.53.161', port: 443, uuid: 'u' } },
   }]);
-  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['节点选择', '自动选择', 'Claude-严选自动', 'Claude-严选']);
+  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['节点选择', '自动选择', 'Claude-严选自动', 'Claude-严选', 'Claude-非严选']);
+  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude-非严选').proxies, ['AU-Sydney-AWS-161-01']);
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
 
@@ -397,6 +400,10 @@ test('GPT tier is fail-closed across all 5 endpoints and blocked regions', () =>
   assert.equal(evaluateNodeTiers(base).gpt_tier, 'STRICT');
   assert.equal(evaluateNodeTiers({ ...base, details: { ...base.details, gpt_backend_ok: false } }).gpt_tier, 'FAIL');
   assert.equal(evaluateNodeTiers({ ...base, details: { ...base.details, gpt_mobile_ok: false } }).gpt_tier, 'FAIL');
+  // A mobile 403 that is specifically a datacenter-ASN refusal is not a
+  // region or reachability problem for the web/API product.
+  assert.equal(evaluateNodeTiers({ ...base, details: { ...base.details, gpt_mobile_ok: false, gpt_dc_rejected: true } }).gpt_tier, 'STRICT');
+  assert.equal(evaluateNodeTiers({ ...base, details: { ...base.details, gpt_dc_rejected: true } }).gpt_dc_rejected, undefined);
   assert.equal(evaluateNodeTiers({ ...base, details: { ...base.details, gpt_region_blocked: true } }).gpt_tier, 'FAIL');
   assert.equal(evaluateNodeTiers({ ...base, countryCode: 'HK' }).gpt_tier, 'FAIL');
 });
@@ -424,10 +431,11 @@ test('GPT group uses strict pool when available and falls back when empty', () =
     mk('5.6.7.8', 'DE', 'FAIL'),
   ]);
   assert.deepEqual(ConfigValidator.validateStructure(cfgWithStrict), []);
-  assert.deepEqual(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['GPT-严选自动', 'GPT-严选故障转移', 'GPT-严选', '节点选择', '自动选择']);
+  assert.deepEqual(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['GPT-严选自动', 'GPT-严选故障转移', 'GPT-严选', 'GPT-非严选', '节点选择', '自动选择']);
   assert.equal(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT-严选').proxies.length, 1);
   assert.ok(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT-严选').proxies[0].startsWith('SG-'));
-  assert.deepEqual(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT-非严选').proxies, ['REJECT']);
+  // DE node is in a served region but not strict -> non-strict pool.
+  assert.deepEqual(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT-非严选').proxies, ['DE-Singapore-DigitalOcean-8-01']);
 
   const domesticIdx = cfgWithStrict.rules.indexOf('GEOSITE,cn,国内直连');
   const gptIdx = cfgWithStrict.rules.indexOf('DOMAIN-SUFFIX,openai.com,GPT');
@@ -438,7 +446,7 @@ test('GPT group uses strict pool when available and falls back when empty', () =
 
   const cfgEmpty = GroupBuilder.buildFromProbedNodes([mk('5.6.7.8', 'DE', 'FAIL')]);
   assert.deepEqual(ConfigValidator.validateStructure(cfgEmpty), []);
-  assert.deepEqual(cfgEmpty['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['节点选择', '自动选择', 'GPT-严选自动', 'GPT-严选']);
+  assert.deepEqual(cfgEmpty['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['节点选择', '自动选择', 'GPT-严选自动', 'GPT-严选', 'GPT-非严选']);
   assert.deepEqual(cfgEmpty['proxy-groups'].find((g) => g.name === 'GPT-严选').proxies, ['REJECT']);
 });
 
@@ -496,23 +504,30 @@ test('All url-test and fallback groups are eager (lazy: false) so background hea
 });
 
 
-test('DNS keeps real IPs for mainland domains and uses an overseas DoH fallback against poisoned answers', () => {
+test('DNS uses fake-ip with remote DoH and respect-rules; mainland domains resolve to real IPs', () => {
   const cfg = GroupBuilder.buildFromProbedNodes([{
     success: true, egress_ip: '1.2.3.4', country_code: 'SG', city: 'Singapore', asn: 14061,
     facility_name: 'DigitalOcean', facility_confidence: 'A', gemini_status: 'PASS',
     gemini_tier: 'STRICT', antigravity_tier: 'STRICT', google_tier: 'STRICT', claude_tier: 'STRICT', gpt_tier: 'STRICT',
     meta: { proxyDict: { name: 'sg', type: 'hysteria2', server: '1.2.3.4', port: 443, password: 'p' } },
   }]);
-  assert.equal(cfg.dns['enhanced-mode'], 'redir-host');
+  assert.equal(cfg.dns['enhanced-mode'], 'fake-ip');
   assert.equal(cfg.dns['fake-ip-filter'][0], 'geosite:cn');
+  assert.equal(cfg.dns['fake-ip-filter-mode'], 'blacklist');
+  // Foreign names must go through DoH (domestic UDP resolvers answer poisoned).
+  assert.ok(cfg.dns.nameserver.every((u) => u.startsWith('https://')), 'nameserver must be DoH only');
   assert.equal(cfg.dns['respect-rules'], true);
-  assert.ok(cfg.dns.fallback.some((u) => u.startsWith('https://')));
-  assert.deepEqual(cfg.dns['fallback-filter'], { geoip: true, 'geoip-code': 'CN' });
+  // respect-rules requires proxy-server-nameserver to resolve node hosts outside the rules.
+  assert.ok(Array.isArray(cfg.dns['proxy-server-nameserver']) && cfg.dns['proxy-server-nameserver'].length > 0);
+  // DNS listener binds all interfaces for the iptables DNS hijack on Android.
+  assert.equal(cfg.dns.listen, '0.0.0.0:1053');
+  // Selection persists across restarts.
+  assert.equal(cfg.profile['store-selected'], true);
+  assert.equal(cfg.profile['store-fake-ip'], true);
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
 
-
-test('GPT and Claude auto/fallback groups health-check against the service itself, not cloudflare', () => {
+test('GPT and Claude auto/fallback groups health-check the vendor API with expected-status 401', () => {
   const cfg = GroupBuilder.buildFromProbedNodes([{
     success: true, egress_ip: '1.2.3.4', country_code: 'US', city: 'SantaClara', asn: 14061,
     facility_name: 'DigitalOcean', facility_confidence: 'A', gemini_status: 'PASS',
@@ -520,13 +535,26 @@ test('GPT and Claude auto/fallback groups health-check against the service itsel
     meta: { proxyDict: { name: 'us', type: 'hysteria2', server: '1.2.3.4', port: 443, password: 'p' } },
   }]);
   const byName = Object.fromEntries(cfg['proxy-groups'].map((g) => [g.name, g]));
-  for (const n of ['GPT-严选自动', 'GPT-严选故障转移']) assert.equal(byName[n].url, 'https://chatgpt.com/', n);
-  for (const n of ['Claude-严选自动', 'Claude-严选故障转移']) assert.equal(byName[n].url, 'https://claude.ai/', n);
-  // Other service groups keep the neutral health URL.
-  assert.equal(byName['Gemini-严选自动'].url, 'http://cp.cloudflare.com/generate_204');
+  // api.openai.com/v1/models -> 401 from a reachable, unblocked egress; RST from a blocked one.
+  for (const n of ['GPT-严选自动', 'GPT-严选故障转移']) {
+    assert.equal(byName[n].url, 'https://api.openai.com/v1/models', n);
+    assert.equal(byName[n]['expected-status'], '401', n);
+  }
+  for (const n of ['Claude-严选自动', 'Claude-严选故障转移']) {
+    assert.equal(byName[n].url, 'https://api.anthropic.com/v1/models', n);
+    assert.equal(byName[n]['expected-status'], '401', n);
+  }
+  // Every url-test/fallback group, including neutral ones, must use an HTTPS
+  // endpoint that answers HEAD (gstatic 204), never cp.cloudflare.com over HTTP.
+  for (const g of cfg['proxy-groups']) {
+    if (g.type === 'url-test' || g.type === 'fallback') {
+      assert.ok(g.url.startsWith('https://'), `${g.name} url must be https`);
+      assert.equal(g.lazy, false, `${g.name} lazy`);
+    }
+  }
+  assert.equal(byName['Gemini-严选自动'].url, 'https://www.gstatic.com/generate_204');
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
-
 
 test('GPT top-level group defaults to strict-auto so failover happens without manual switching', () => {
   const cfg = GroupBuilder.buildFromProbedNodes([{
