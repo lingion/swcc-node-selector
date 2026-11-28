@@ -55,7 +55,7 @@ export class GroupBuilder {
     ];
   }
 
-  static _buildHardServiceGroups(prefix, strictList) {
+  static _buildHardServiceGroups(prefix, strictList, healthUrl = 'http://cp.cloudflare.com/generate_204') {
     const strictPool = strictList.length > 0 ? [...strictList] : ['REJECT'];
     const autoName = `${prefix}-严选自动`;
     const fbName = `${prefix}-严选故障转移`;
@@ -66,8 +66,8 @@ export class GroupBuilder {
       : ['节点选择', '自动选择', strictName];
     return [
       { name: prefix, type: 'select', proxies: top },
-      { name: autoName, type: 'url-test', lazy: false, url: 'http://cp.cloudflare.com/generate_204', interval: 300, tolerance: 50, proxies: strictPool },
-      { name: fbName, type: 'fallback', lazy: false, url: 'http://cp.cloudflare.com/generate_204', interval: 300, proxies: strictPool },
+      { name: autoName, type: 'url-test', lazy: false, url: healthUrl, interval: 300, tolerance: 50, proxies: strictPool },
+      { name: fbName, type: 'fallback', lazy: false, url: healthUrl, interval: 300, proxies: strictPool },
       { name: strictName, type: 'select', proxies: strictPool },
       { name: nonStrictName, type: 'select', proxies: ['REJECT'] },
     ];
@@ -257,8 +257,8 @@ export class GroupBuilder {
       ...GroupBuilder._buildTieredServiceGroups('AntiGravity', agStrictNodes, agFallbackNodes),
       ...GroupBuilder._buildTieredServiceGroups('Gemini', geminiStrictNodes, geminiFallbackNodes),
       ...GroupBuilder._buildTieredServiceGroups('Google', googleStrictNodes, googleFallbackNodes),
-      ...GroupBuilder._buildHardServiceGroups('Claude', claudeStrictNodes),
-      ...GroupBuilder._buildHardServiceGroups('GPT', gptStrictNodes),
+      ...GroupBuilder._buildHardServiceGroups('Claude', claudeStrictNodes, 'https://claude.ai/'),
+      ...GroupBuilder._buildHardServiceGroups('GPT', gptStrictNodes, 'https://chatgpt.com/'),
       ...GroupBuilder._buildGeneralServiceGroup('微软', allProxyNames),
       ...GroupBuilder._buildGeneralServiceGroup('Apple', allProxyNames),
       ...GroupBuilder._buildGeneralServiceGroup('FCM', allProxyNames, ['国内直连']),

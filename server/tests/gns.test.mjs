@@ -511,6 +511,22 @@ test('DNS keeps real IPs for mainland domains and uses an overseas DoH fallback 
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
 
+
+test('GPT and Claude auto/fallback groups health-check against the service itself, not cloudflare', () => {
+  const cfg = GroupBuilder.buildFromProbedNodes([{
+    success: true, egress_ip: '1.2.3.4', country_code: 'US', city: 'SantaClara', asn: 14061,
+    facility_name: 'DigitalOcean', facility_confidence: 'A', gemini_status: 'PASS',
+    gemini_tier: 'STRICT', antigravity_tier: 'STRICT', google_tier: 'STRICT', claude_tier: 'STRICT', gpt_tier: 'STRICT',
+    meta: { proxyDict: { name: 'us', type: 'hysteria2', server: '1.2.3.4', port: 443, password: 'p' } },
+  }]);
+  const byName = Object.fromEntries(cfg['proxy-groups'].map((g) => [g.name, g]));
+  for (const n of ['GPT-严选自动', 'GPT-严选故障转移']) assert.equal(byName[n].url, 'https://chatgpt.com/', n);
+  for (const n of ['Claude-严选自动', 'Claude-严选故障转移']) assert.equal(byName[n].url, 'https://claude.ai/', n);
+  // Other service groups keep the neutral health URL.
+  assert.equal(byName['Gemini-严选自动'].url, 'http://cp.cloudflare.com/generate_204');
+  assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
+});
+
 test('SingBoxBuilder aligns protocols, 3-layer groups, fail-closed pools, and 1.12+ DNS/route schema', () => {
   const probed = [
     {
