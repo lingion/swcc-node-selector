@@ -1,3 +1,24 @@
+// Health-check URLs. Both kernels probe with HTTP HEAD, so any endpoint that
+// 404s on HEAD (e.g. chatgpt.com/cdn-cgi/trace) must not be used here.
+//
+// api.openai.com/v1/models answers 401 "Missing bearer authentication" from a
+// reachable, unblocked egress, and RSTs the TLS handshake from a blocked one.
+// 401 is therefore the most reliable "region-ok" signal and is what community
+// region-check scripts key on. chatgpt.com answers 200 (logged-out shell) or
+// 403 (Cloudflare WAF; the real app still works), while a blocked region
+// answers 403 with unsupported_country -- that distinction is handled by the
+// server-side probe, not by the client health check.
+const HEALTH_NEUTRAL = 'https://www.gstatic.com/generate_204';
+const HEALTH_GPT = { url: 'https://api.openai.com/v1/models', expectedStatus: '401' };
+const HEALTH_CLAUDE = { url: 'https://api.anthropic.com/v1/models', expectedStatus: '401' };
+
+// Regions OpenAI and Anthropic do not serve (verified against each vendor's
+// supported-regions page). Kept separate from Gemini's list because the three
+// vendors disagree: Gemini lists Hong Kong as supported, OpenAI and Anthropic
+// do not.
+const OPENAI_BLOCKED = new Set(['CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'BY', 'VE', 'CU', 'SY']);
+const ANTHROPIC_BLOCKED = new Set(['CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'BY', 'VE', 'CU', 'SY']);
+
 const COUNTRY_DISPLAY = {
   AU: '澳大利亚',
   DE: '德国',
@@ -40,7 +61,7 @@ export class GroupBuilder {
       {
         name: autoName,
         type: 'url-test', lazy: false,
-        url: 'http://cp.cloudflare.com/generate_204',
+        url: HEALTH_NEUTRAL,
         interval: 300,
         tolerance: 50,
         proxies: pool,
@@ -48,32 +69,43 @@ export class GroupBuilder {
       {
         name: fallbackName,
         type: 'fallback', lazy: false,
-        url: 'http://cp.cloudflare.com/generate_204',
+        url: HEALTH_NEUTRAL,
         interval: 300,
         proxies: pool,
       },
     ];
   }
 
-  static _buildHardServiceGroups(prefix, strictList, healthUrl = 'http://cp.cloudflare.com/generate_204') {
+  static _buildHardServiceGroups(prefix, strictList, nonStrictList, health) {
     const strictPool = strictList.length > 0 ? [...strictList] : ['REJECT'];
+    const nonStrictPool = nonStrictList.length > 0 ? [...nonStrictList] : ['REJECT'];
     const autoName = `${prefix}-严选自动`;
     const fbName = `${prefix}-严选故障转移`;
     const strictName = `${prefix}-严选`;
     const nonStrictName = `${prefix}-非严选`;
     // Auto first: it health-checks the service itself every interval and
-    // fails over without user action. Manual strict is kept only as a
-    // last-resort override, and general groups stay available when the
-    // strict pool is empty.
+    // fails over without user action. Manual strict is kept only as an
+    // override, and general groups stay available when the strict pool is
+    // empty so the user is never locked into a REJECT-backed group.
     const top = strictList.length > 0
-      ? [autoName, fbName, strictName, '节点选择', '自动选择']
-      : ['节点选择', '自动选择', autoName, strictName];
+      ? [autoName, fbName, strictName, nonStrictName, '节点选择', '自动选择']
+      : ['节点选择', '自动选择', autoName, strictName, nonStrictName];
+    const timed = (name, type) => ({
+      name,
+      type,
+      lazy: false,
+      url: health.url,
+      'expected-status': health.expectedStatus,
+      interval: 300,
+      tolerance: 50,
+      proxies: strictPool,
+    });
     return [
       { name: prefix, type: 'select', proxies: top },
-      { name: autoName, type: 'url-test', lazy: false, url: healthUrl, interval: 300, tolerance: 50, proxies: strictPool },
-      { name: fbName, type: 'fallback', lazy: false, url: healthUrl, interval: 300, proxies: strictPool },
+      timed(autoName, 'url-test'),
+      timed(fbName, 'fallback'),
       { name: strictName, type: 'select', proxies: strictPool },
-      { name: nonStrictName, type: 'select', proxies: ['REJECT'] },
+      { name: nonStrictName, type: 'select', proxies: nonStrictPool },
     ];
   }
 
@@ -107,7 +139,7 @@ export class GroupBuilder {
       {
         name: autoName,
         type: 'url-test', lazy: false,
-        url: 'http://cp.cloudflare.com/generate_204',
+        url: HEALTH_NEUTRAL,
         interval: 300,
         tolerance: 50,
         proxies: strictPool,
@@ -115,7 +147,7 @@ export class GroupBuilder {
       {
         name: fbName,
         type: 'fallback', lazy: false,
-        url: 'http://cp.cloudflare.com/generate_204',
+        url: HEALTH_NEUTRAL,
         interval: 300,
         proxies: strictPool,
       },
@@ -141,7 +173,10 @@ export class GroupBuilder {
     const googleStrictNodes = [];
     const googleFallbackNodes = [];
     const claudeStrictNodes = [];
+    const claudeNonStrictNodes = [];
     const gptStrictNodes = [];
+    const gptNonStrictNodes = [];
+    const nodeCountry = new Map();
     const countryGroups = new Map();
     const facilityGroups = new Map();
     const asnGroups = new Map();
@@ -179,6 +214,7 @@ export class GroupBuilder {
       rawNode.name = baseName;
       rawNode.udp = true;
       activeNodes.push(rawNode);
+      nodeCountry.set(baseName, String(cc).toUpperCase());
 
       if (!countryGroups.has(cc)) countryGroups.set(cc, []);
       countryGroups.get(cc).push(baseName);
@@ -220,11 +256,16 @@ export class GroupBuilder {
       if (googleTier === 'STRICT') googleStrictNodes.push(baseName);
       else if (googleTier === 'FALLBACK') googleFallbackNodes.push(baseName);
 
+      const ccUpper = nodeCountry.get(baseName);
+      // Non-strict = reachable node in a region the vendor serves, but which
+      // did not pass every strict endpoint check. Blocked regions never enter.
       const claudeTier = res.claude_tier || res.gemini_details?.claude_tier || 'FAIL';
       if (claudeTier === 'STRICT') claudeStrictNodes.push(baseName);
+      else if (!ANTHROPIC_BLOCKED.has(ccUpper)) claudeNonStrictNodes.push(baseName);
 
       const gptTier = res.gpt_tier || res.gemini_details?.gpt_tier || 'FAIL';
       if (gptTier === 'STRICT') gptStrictNodes.push(baseName);
+      else if (!OPENAI_BLOCKED.has(ccUpper)) gptNonStrictNodes.push(baseName);
     }
 
     const allProxyNames = activeNodes.map((n) => n.name);
@@ -232,8 +273,11 @@ export class GroupBuilder {
       throw new Error('Zero nodes passed real egress IP probing');
     }
 
-    const nonHkNodes = allProxyNames.filter((n) => !n.startsWith('HK-'));
-    const aiPool = nonHkNodes.length > 0 ? nonHkNodes : allProxyNames;
+    // AI-Other pool excludes every region any AI vendor blocks, keyed on the
+    // probed country code rather than the node-name prefix.
+    const AI_BLOCKED = new Set([...OPENAI_BLOCKED, ...ANTHROPIC_BLOCKED]);
+    const aiPool = allProxyNames.filter((n) => !AI_BLOCKED.has(nodeCountry.get(n)));
+    const aiPoolSafe = aiPool.length > 0 ? aiPool : allProxyNames;
 
     const proxyGroups = [
       {
@@ -244,7 +288,7 @@ export class GroupBuilder {
       {
         name: '自动选择',
         type: 'url-test', lazy: false,
-        url: 'http://cp.cloudflare.com/generate_204',
+        url: HEALTH_NEUTRAL,
         interval: 300,
         tolerance: 50,
         proxies: [...allProxyNames],
@@ -252,7 +296,7 @@ export class GroupBuilder {
       {
         name: '故障转移',
         type: 'fallback', lazy: false,
-        url: 'http://cp.cloudflare.com/generate_204',
+        url: HEALTH_NEUTRAL,
         interval: 300,
         proxies: [...allProxyNames],
       },
@@ -261,15 +305,15 @@ export class GroupBuilder {
       ...GroupBuilder._buildTieredServiceGroups('AntiGravity', agStrictNodes, agFallbackNodes),
       ...GroupBuilder._buildTieredServiceGroups('Gemini', geminiStrictNodes, geminiFallbackNodes),
       ...GroupBuilder._buildTieredServiceGroups('Google', googleStrictNodes, googleFallbackNodes),
-      ...GroupBuilder._buildHardServiceGroups('Claude', claudeStrictNodes, 'https://claude.ai/'),
-      ...GroupBuilder._buildHardServiceGroups('GPT', gptStrictNodes, 'https://chatgpt.com/'),
+      ...GroupBuilder._buildHardServiceGroups('Claude', claudeStrictNodes, claudeNonStrictNodes, HEALTH_CLAUDE),
+      ...GroupBuilder._buildHardServiceGroups('GPT', gptStrictNodes, gptNonStrictNodes, HEALTH_GPT),
       ...GroupBuilder._buildGeneralServiceGroup('微软', allProxyNames),
       ...GroupBuilder._buildGeneralServiceGroup('Apple', allProxyNames),
       ...GroupBuilder._buildGeneralServiceGroup('FCM', allProxyNames, ['国内直连']),
       {
         name: 'AI-Other',
         type: 'select',
-        proxies: ['节点选择', '自动选择', ...aiPool],
+        proxies: ['节点选择', '自动选择', ...aiPoolSafe],
       },
       {
         name: 'YouTube',
@@ -294,7 +338,7 @@ export class GroupBuilder {
       proxyGroups.push({
         name: `${label} (实测出口)`,
         type: 'url-test', lazy: false,
-        url: 'http://cp.cloudflare.com/generate_204',
+        url: HEALTH_NEUTRAL,
         interval: 300,
         tolerance: 50,
         proxies: list,
@@ -399,15 +443,24 @@ export class GroupBuilder {
 
       // OpenAI / ChatGPT web, mobile & API. Hard-gated by 5-endpoint TLS probe
       // to filter out nodes with TLS handshake ECONNRESET or 443 timeouts.
+      // The login flow, Cloudflare Turnstile and WorkOS SSO must egress from the
+      // same IP as the app itself, otherwise OpenAI flags the session.
       'GEOSITE,openai,GPT',
       'DOMAIN-SUFFIX,openai.com,GPT',
       'DOMAIN-SUFFIX,chatgpt.com,GPT',
       'DOMAIN-SUFFIX,oaistatic.com,GPT',
       'DOMAIN-SUFFIX,oaiusercontent.com,GPT',
+      'DOMAIN-SUFFIX,oaistatsig.com,GPT',
       'DOMAIN-SUFFIX,chat.com,GPT',
-
-      // Non-Gemini AI fallback
-      'DOMAIN-SUFFIX,anthropic.com,AI-Other',
+      'DOMAIN,auth0.openai.com,GPT',
+      'DOMAIN,cdn.workos.com,GPT',
+      'DOMAIN,setup.workos.com,GPT',
+      'DOMAIN,forwarder.workos.com,GPT',
+      'DOMAIN,frontend-apps-multi-region.workos.com,GPT',
+      'DOMAIN,images.workoscdn.com,GPT',
+      'DOMAIN,challenges.cloudflare.com,GPT',
+      'DOMAIN,client-api.arkoselabs.com,GPT',
+      'DOMAIN,openai-api.arkoselabs.com,GPT',
 
       // Microsoft: mainland-labelled geosite entries and official China domains
       // stay DIRECT; the remaining Microsoft estate uses a dedicated group.
@@ -494,6 +547,12 @@ export class GroupBuilder {
       'external-controller': '127.0.0.1:9090',
       'tcp-concurrent': true,
       'unified-delay': true,
+      profile: {
+        // Keep the user's group selection across restarts; without this a
+        // manually pinned node resets to the group default on every reload.
+        'store-selected': true,
+        'store-fake-ip': true,
+      },
       sniffer: {
         enable: true,
         'force-dns-mapping': true,
@@ -512,23 +571,29 @@ export class GroupBuilder {
           },
         },
       },
+      // fake-ip + remote DoH + respect-rules is the community-standard shape
+      // for CN egress: domestic resolvers return poisoned answers for blocked
+      // domains, so foreign names must be resolved through the proxy, and
+      // fake-ip preserves the domain for TPROXY/REDIRECT so routing never
+      // degrades to IP matching. Mainland domains resolve to real IPs so
+      // direct/bypassed apps still connect.
       dns: {
         enable: true,
+        // Binds all interfaces because the Android TPROXY setup hijacks DNS
+        // via iptables REDIRECT; a loopback-only listener would drop those.
         listen: '0.0.0.0:1053',
         ipv6: false,
-        // redir-host returns real IPs, so apps that bypass the proxy (per-UID
-        // direct lists) still resolve foreign domains correctly. Foreign
-        // answers poisoned by domestic resolvers are replaced via the DoH
-        // fallback, which is itself routed through the proxy.
-        'enhanced-mode': 'redir-host',
+        'enhanced-mode': 'fake-ip',
         'fake-ip-range': '198.18.0.1/16',
-        // Mainland domains always resolve to real IPs so direct/bypassed apps connect.
-        'fake-ip-filter': ['geosite:cn', '*.lan', 'localhost.ptlogin2.qq.com'],
-        nameserver: ['223.5.5.5', '119.29.29.29'],
-        'proxy-server-nameserver': ['223.5.5.5', '119.29.29.29'],
+        'fake-ip-filter': ['geosite:cn', '*.lan', 'localhost.ptlogin2.qq.com', '+.stun.*.*', '+.stun.*.*.*'],
+        'fake-ip-filter-mode': 'blacklist',
+        'prefer-h3': false,
         'respect-rules': true,
-        fallback: ['https://1.1.1.1/dns-query', 'https://dns.google/dns-query'],
-        'fallback-filter': { geoip: true, 'geoip-code': 'CN' },
+        nameserver: ['https://1.1.1.1/dns-query', 'https://dns.google/dns-query', 'https://doh.pub/dns-query'],
+        'proxy-server-nameserver': ['223.5.5.5', '119.29.29.29'],
+        'direct-nameserver': ['223.5.5.5', '119.29.29.29'],
+        'direct-nameserver-follow-policy': false,
+        fallback: [],
       },
       proxies: activeNodes,
       'proxy-groups': proxyGroups,

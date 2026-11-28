@@ -10,6 +10,13 @@ export const PROBE_VERSION = 4;
 
 const BLOCK_TEXT_REGEX = /not supported in your country|country_unavailable|not available in your region|isn.?t currently supported in your country|BardErrorInfo[^0-9]*1060/i;
 
+// Blocked regions for OpenAI and Anthropic. These differ from Gemini's list:
+// Gemini treats Hong Kong as supported, OpenAI and Anthropic do not.
+// Source: help.openai.com/en/articles/7947663 (supported countries),
+//         anthropic.com/legal/supported-regions.
+export const OPENAI_BLOCKED_ISO2 = new Set(['CN', 'HK', 'MO', 'RU', 'IR', 'KP', 'BY', 'VE', 'CU', 'SY']);
+export const OPENAI_REGION_CHECK_RE = /unsupported_country_region_territory|country, region, or territory not supported|not supported in your country|"type"\s*:\s*"dc"|VPN|unsupported_location/i;
+
 // Blocked countries/regions for Gemini & AntiGravity (ISO-2 & ISO-3)
 export const BLOCKED_ISO2 = new Set(['CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU']);
 export const BLOCKED_ISO3 = new Set(['CHN', 'HKG', 'MAC', 'RUS', 'BLR', 'PRK', 'IRN', 'SYR', 'CUB']);
@@ -209,8 +216,15 @@ export function evaluateNodeTiers({ countryCode, ipConsensus, ipStable, ipv6Clea
 
   const gptCountryOk = Boolean(
     countryCode &&
-    !BLOCKED_ISO2.has(String(countryCode).toUpperCase())
+    !OPENAI_BLOCKED_ISO2.has(String(countryCode).toUpperCase())
   );
+  // STRICT requires web, backend, API and auth to answer with no region block.
+  // ios.chat.openai.com answering 403 {"type":"dc"} means OpenAI refused the
+  // egress for being a datacenter ASN; that verdict is recorded so operators
+  // can see it, but it is the norm for this fleet and does not affect the web
+  // or API product, so it does not demote the tier. A mobile failure for any
+  // other reason (TLS RST, timeout, non-dc 403) still fails closed.
+  const gptMobileOkOrDc = details.gpt_mobile_ok || details.gpt_dc_rejected;
   const gptHardOk = Boolean(
     gptCountryOk &&
     !details.gpt_region_blocked &&
@@ -221,7 +235,7 @@ export function evaluateNodeTiers({ countryCode, ipConsensus, ipStable, ipv6Clea
     details.gpt_backend_ok &&
     details.gpt_api_ok &&
     details.gpt_auth_ok &&
-    details.gpt_mobile_ok
+    gptMobileOkOrDc
   );
 
   return {
@@ -396,6 +410,8 @@ export class ProbeRunner {
         gpt_auth_ok: false,
         gpt_mobile_ok: false,
         gpt_region_blocked: false,
+        gpt_dc_rejected: false,
+        gpt_ok_count: 0,
         load_code_assist_status: 'SKIPPED',
         google_reachable: false,
         google_clean: false,
@@ -822,11 +838,14 @@ export class ProbeRunner {
 
   async probeOpenAISuite(agent) {
     const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-    const geoBlockRe = /unsupported_country_region_territory|country, region, or territory not supported|not supported in your country/i;
     const cfChallengeRe = /just a moment|cf-turnstile|attention required|checking your browser|enable javascript and cookies/i;
-    let regionBlocked = false;
+    const regionBlocked = { v: false };
+    const dcRejected = { v: false };
 
-    const check = async (url, acceptedStatuses) => {
+    // One attempt. Distinguishes: TLS RST / timeout (transient or hard block),
+    // region block (403 + unsupported_country), datacenter rejection (403 + type:dc),
+    // Cloudflare challenge (cf-mitigated header or challenge page).
+    const attempt = async (url, acceptedStatuses) => {
       try {
         const r = await fetch(url, {
           dispatcher: agent,
@@ -835,19 +854,31 @@ export class ProbeRunner {
           signal: AbortSignal.timeout(9000),
         });
         const cfMitigated = String(r.headers.get('cf-mitigated') || '').toLowerCase();
-        const body = (await r.text().catch(() => '')).slice(0, 1024);
-        if (r.status === 403 && geoBlockRe.test(body)) {
-          regionBlocked = true;
-          return false;
+        const body = (await r.text().catch(() => '')).slice(0, 2048);
+        if (r.status === 403 && OPENAI_REGION_CHECK_RE.test(body)) {
+          if (/"type"\s*:\s*"dc"|VPN/i.test(body)) dcRejected.v = true;
+          else regionBlocked.v = true;
+          return { ok: false, kind: 'blocked' };
         }
         if (cfMitigated.includes('challenge') || cfChallengeRe.test(body)) {
-          return false;
+          return { ok: false, kind: 'challenge' };
         }
-        return acceptedStatuses.includes(r.status);
+        return { ok: acceptedStatuses.includes(r.status), kind: 'status', status: r.status };
       } catch {
-        // Catches TLS handshake ECONNRESET, SSL cert errors, and 443 connect timeouts
-        return false;
+        return { ok: false, kind: 'network' };
       }
+    };
+
+    // Retry only on transport errors (TLS RST / timeout). HTTP verdicts are final
+    // so a genuinely blocked node is not retried into a pass.
+    const check = async (url, acceptedStatuses, retries = 2) => {
+      let last = { ok: false, kind: 'network' };
+      for (let i = 0; i <= retries; i++) {
+        last = await attempt(url, acceptedStatuses);
+        if (last.kind !== 'network') return last;
+        if (i < retries) await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+      }
+      return last;
     };
 
     const [web, backend, api, auth, mobile] = await Promise.all([
@@ -855,16 +886,21 @@ export class ProbeRunner {
       check('https://chatgpt.com/backend-api/models', [200, 401]),
       check('https://api.openai.com/v1/models', [200, 401]),
       check('https://auth.openai.com/', [200, 204, 301, 302, 307, 308, 401, 404]),
+      // ios.chat.openai.com rejects datacenter IPs with 403 {"type":"dc"}; that
+      // is an ASN verdict, not a region verdict, so it only lowers the tier.
       check('https://ios.chat.openai.com/public-api/mobile/server_status/v1', [200]),
     ]);
 
+    const okCount = [web, backend, api, auth, mobile].filter((x) => x.ok).length;
     return {
-      gpt_web_ok: web,
-      gpt_backend_ok: backend,
-      gpt_api_ok: api,
-      gpt_auth_ok: auth,
-      gpt_mobile_ok: mobile,
-      gpt_region_blocked: regionBlocked,
+      gpt_web_ok: web.ok,
+      gpt_backend_ok: backend.ok,
+      gpt_api_ok: api.ok,
+      gpt_auth_ok: auth.ok,
+      gpt_mobile_ok: mobile.ok,
+      gpt_region_blocked: regionBlocked.v,
+      gpt_dc_rejected: dcRejected.v,
+      gpt_ok_count: okCount,
     };
   }
 
