@@ -314,7 +314,7 @@ test('Domestic, Microsoft, Apple, FCM and Claude rules are isolated and ordered 
   assert.ok(index('GEOIP,CN,国内直连') > google);
   assert.equal(cfg['proxy-groups'].find((g) => g.name === 'Claude-严选').proxies.length, 1);
   assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude-非严选').proxies, ['REJECT']);
-  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['Claude-严选', '节点选择', '自动选择']);
+  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['Claude-严选自动', 'Claude-严选故障转移', 'Claude-严选', '节点选择', '自动选择']);
   assert.equal(cfg['proxy-groups'].find((g) => g.name === 'FCM').proxies[0], '国内直连');
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
@@ -335,7 +335,7 @@ test('Claude top-level group falls back to general selection when Claude strict 
     claude_tier: 'FAIL',
     meta: { proxyDict: { name: 'au', type: 'vless', server: '16.179.53.161', port: 443, uuid: 'u' } },
   }]);
-  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['节点选择', '自动选择', 'Claude-严选']);
+  assert.deepEqual(cfg['proxy-groups'].find((g) => g.name === 'Claude').proxies, ['节点选择', '自动选择', 'Claude-严选自动', 'Claude-严选']);
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
 });
 
@@ -424,7 +424,7 @@ test('GPT group uses strict pool when available and falls back when empty', () =
     mk('5.6.7.8', 'DE', 'FAIL'),
   ]);
   assert.deepEqual(ConfigValidator.validateStructure(cfgWithStrict), []);
-  assert.deepEqual(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['GPT-严选', '节点选择', '自动选择']);
+  assert.deepEqual(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['GPT-严选自动', 'GPT-严选故障转移', 'GPT-严选', '节点选择', '自动选择']);
   assert.equal(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT-严选').proxies.length, 1);
   assert.ok(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT-严选').proxies[0].startsWith('SG-'));
   assert.deepEqual(cfgWithStrict['proxy-groups'].find((g) => g.name === 'GPT-非严选').proxies, ['REJECT']);
@@ -438,7 +438,7 @@ test('GPT group uses strict pool when available and falls back when empty', () =
 
   const cfgEmpty = GroupBuilder.buildFromProbedNodes([mk('5.6.7.8', 'DE', 'FAIL')]);
   assert.deepEqual(ConfigValidator.validateStructure(cfgEmpty), []);
-  assert.deepEqual(cfgEmpty['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['节点选择', '自动选择', 'GPT-严选']);
+  assert.deepEqual(cfgEmpty['proxy-groups'].find((g) => g.name === 'GPT').proxies, ['节点选择', '自动选择', 'GPT-严选自动', 'GPT-严选']);
   assert.deepEqual(cfgEmpty['proxy-groups'].find((g) => g.name === 'GPT-严选').proxies, ['REJECT']);
 });
 
@@ -525,6 +525,35 @@ test('GPT and Claude auto/fallback groups health-check against the service itsel
   // Other service groups keep the neutral health URL.
   assert.equal(byName['Gemini-严选自动'].url, 'http://cp.cloudflare.com/generate_204');
   assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
+});
+
+
+test('GPT top-level group defaults to strict-auto so failover happens without manual switching', () => {
+  const cfg = GroupBuilder.buildFromProbedNodes([{
+    success: true, egress_ip: '1.2.3.4', country_code: 'US', city: 'SantaClara', asn: 14061,
+    facility_name: 'DigitalOcean', facility_confidence: 'A', gemini_status: 'PASS',
+    gemini_tier: 'STRICT', antigravity_tier: 'STRICT', google_tier: 'STRICT', claude_tier: 'STRICT', gpt_tier: 'STRICT',
+    meta: { proxyDict: { name: 'us', type: 'hysteria2', server: '1.2.3.4', port: 443, password: 'p' } },
+  }]);
+  const byName = Object.fromEntries(cfg['proxy-groups'].map((g) => [g.name, g]));
+  for (const svc of ['GPT', 'Claude']) {
+    const top = byName[svc].proxies;
+    assert.equal(top[0], `${svc}-严选自动`, `${svc} must default to strict-auto`);
+    assert.equal(top[1], `${svc}-严选故障转移`, `${svc} must offer strict-fallback second`);
+    assert.ok(top.includes(`${svc}-严选`), `${svc} must keep manual strict as override`);
+  }
+  // Empty strict pool must still expose the auto group (REJECT-backed) but keep general groups usable.
+  const cfgEmpty = GroupBuilder.buildFromProbedNodes([{
+    success: true, egress_ip: '5.6.7.8', country_code: 'DE', city: 'Berlin', asn: 14061,
+    facility_name: 'DigitalOcean', facility_confidence: 'A', gemini_status: 'PASS',
+    gemini_tier: 'STRICT', antigravity_tier: 'STRICT', google_tier: 'STRICT', claude_tier: 'FAIL', gpt_tier: 'FAIL',
+    meta: { proxyDict: { name: 'de', type: 'hysteria2', server: '5.6.7.8', port: 443, password: 'p' } },
+  }]);
+  const emptyTop = Object.fromEntries(cfgEmpty['proxy-groups'].map((g) => [g.name, g]))['GPT'].proxies;
+  assert.equal(emptyTop[0], '节点选择');
+  assert.ok(emptyTop.includes('GPT-严选自动'));
+  assert.deepEqual(ConfigValidator.validateStructure(cfg), []);
+  assert.deepEqual(ConfigValidator.validateStructure(cfgEmpty), []);
 });
 
 test('SingBoxBuilder aligns protocols, 3-layer groups, fail-closed pools, and 1.12+ DNS/route schema', () => {

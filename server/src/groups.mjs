@@ -61,9 +61,13 @@ export class GroupBuilder {
     const fbName = `${prefix}-严选故障转移`;
     const strictName = `${prefix}-严选`;
     const nonStrictName = `${prefix}-非严选`;
+    // Auto first: it health-checks the service itself every interval and
+    // fails over without user action. Manual strict is kept only as a
+    // last-resort override, and general groups stay available when the
+    // strict pool is empty.
     const top = strictList.length > 0
-      ? [strictName, '节点选择', '自动选择']
-      : ['节点选择', '自动选择', strictName];
+      ? [autoName, fbName, strictName, '节点选择', '自动选择']
+      : ['节点选择', '自动选择', autoName, strictName];
     return [
       { name: prefix, type: 'select', proxies: top },
       { name: autoName, type: 'url-test', lazy: false, url: healthUrl, interval: 300, tolerance: 50, proxies: strictPool },
