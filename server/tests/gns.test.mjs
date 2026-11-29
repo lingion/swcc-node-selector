@@ -516,6 +516,11 @@ test('DNS uses fake-ip with remote DoH and respect-rules; mainland domains resol
   assert.equal(cfg.dns['fake-ip-filter-mode'], 'blacklist');
   // Foreign names must go through DoH (domestic UDP resolvers answer poisoned).
   assert.ok(cfg.dns.nameserver.every((u) => u.startsWith('https://')), 'nameserver must be DoH only');
+  // No domestic resolver in the foreign-name pool: mihomo races nameservers and
+  // the fastest (domestic, poisoned) answer would win for blocked domains.
+  assert.ok(!cfg.dns.nameserver.some((u) => /doh\.pub|223\.5\.5\.5|119\.29\.29\.29/.test(u)), 'nameserver must not contain domestic resolvers');
+  // Domestic hosts still resolve domestically via direct-nameserver.
+  assert.ok(cfg.dns['direct-nameserver'].some((u) => /doh\.pub|223\.5\.5\.5/.test(u)));
   assert.equal(cfg.dns['respect-rules'], true);
   // respect-rules requires proxy-server-nameserver to resolve node hosts outside the rules.
   assert.ok(Array.isArray(cfg.dns['proxy-server-nameserver']) && cfg.dns['proxy-server-nameserver'].length > 0);

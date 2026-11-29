@@ -589,9 +589,15 @@ export class GroupBuilder {
         'fake-ip-filter-mode': 'blacklist',
         'prefer-h3': false,
         'respect-rules': true,
-        nameserver: ['https://1.1.1.1/dns-query', 'https://dns.google/dns-query', 'https://doh.pub/dns-query'],
+        // Foreign names ONLY via overseas DoH. mihomo queries every nameserver
+        // concurrently and keeps the fastest answer, and a domestic DoH (doh.pub)
+        // always wins the race with a poisoned answer for blocked domains --
+        // observed live: www.google.com -> 104.244.42.197 (Twitter).
+        nameserver: ['https://1.1.1.1/dns-query', 'https://dns.google/dns-query'],
         'proxy-server-nameserver': ['223.5.5.5', '119.29.29.29'],
-        'direct-nameserver': ['223.5.5.5', '119.29.29.29'],
+        // Domestic DoH is fine here: direct-nameserver only serves hosts that
+        // already matched a direct rule (geosite:cn / GEOIP,CN).
+        'direct-nameserver': ['https://doh.pub/dns-query', '223.5.5.5', '119.29.29.29'],
         'direct-nameserver-follow-policy': false,
         fallback: [],
       },
