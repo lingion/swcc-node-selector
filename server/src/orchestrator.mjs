@@ -149,7 +149,7 @@ export class Orchestrator {
         singbox_validated: !singboxValidation.skipped,
       };
 
-      const subTtl = this.settings.cache?.upstream_ttl_seconds || 21600;
+      const subTtl = this.settings.cache?.upstream_ttl_seconds || 1800;
       this.storage.setSubCache(cacheKey, renderedYaml, meta, subTtl);
       this.storage.setSubCache(singboxCacheKey, renderedSingBox, meta, subTtl);
 

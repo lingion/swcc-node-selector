@@ -4,7 +4,7 @@
 
 The probe engine must run inside a Linux environment. It launches `mihomo`, creates local SOCKS listeners, uses SQLite, and performs the Google checks through each candidate proxy. A plain Worker cannot replace that runtime without reimplementing the supported proxy protocols.
 
-The production path therefore runs the existing Node probe service on a GitHub-hosted runner every 6 hours, generates a checked artifact, and deploys that artifact to a normal Cloudflare Worker. The retired Nodaroo server is not part of this path. A separately managed subscription facade authenticates its clients and forwards requests to the edge Worker.
+The production path therefore runs the existing Node probe service on a GitHub-hosted runner every 30 minutes, generates a checked artifact, and deploys that artifact to a normal Cloudflare Worker. The retired Nodaroo server is not part of this path. A separately managed subscription facade authenticates its clients and forwards requests to the edge Worker.
 
 ```text
 Generation: GitHub Actions (Node 24 + mihomo + SQLite)
