@@ -67,7 +67,7 @@ async function main() {
   });
 
   // Periodic background refresh follows the configured upstream TTL.
-  const intervalMs = (settings.cache?.upstream_ttl_seconds || 21600) * 1000;
+  const intervalMs = (settings.cache?.upstream_ttl_seconds || 1800) * 1000;
   setInterval(() => {
     orchestrator.generateSubscription({ forceRefresh: true }).catch((err) => {
       console.error('[gns] Scheduled refresh error:', err.message);
