@@ -48,7 +48,7 @@ See [Mihomo builder](server/src/groups.mjs), [sing-box builder](server/src/singb
 
 ## Cloud refresh & verification
 
-GitHub Actions runs a scheduled full probe every 6 hours (`00:00`, `06:00`, `12:00`, `18:00` UTC) on Ubuntu with Node.js 24, Linux `mihomo`, and Linux `sing-box`:
+GitHub Actions runs a scheduled full probe every 30 minutes (`00` and `30` minutes past every hour) on Ubuntu with Node.js 24, Linux `mihomo`, and Linux `sing-box`:
 
 1. Fetches private upstream sources from Secrets and normalizes/deduplicates candidate nodes via HMAC fingerprints.
 2. Probes egress IP, ASN/facility metadata, and all service quality gates.
