@@ -304,12 +304,26 @@ test('Domestic, Microsoft, Apple, FCM and Claude rules are isolated and ordered 
   const microsoft = index('GEOSITE,microsoft,微软');
   const apple = index('GEOSITE,apple,Apple');
   const fcm = index('DOMAIN-SUFFIX,fcm.googleapis.com,FCM');
+  const geminiAppDomains = [
+    'robinfrontend-pa.googleapis.com',
+    'signaler-pa.googleapis.com',
+    'play-fe.googleapis.com',
+    'play.googleapis.com',
+    'android.googleapis.com',
+    'firebaselogging.googleapis.com',
+    'notifications-ueeshp-pa.googleapis.com',
+    'firebaseinstallations.googleapis.com',
+  ];
   const claude = index('DOMAIN,api.anthropic.com,Claude');
   const google = index('GEOSITE,google,Google');
 
   assert.ok(domestic >= 0);
   assert.ok(domestic >= 0);
   assert.ok(claude > domestic && microsoft > domestic && apple > domestic && fcm > domestic);
+  for (const domain of geminiAppDomains) {
+    const ruleIndex = index(`DOMAIN-SUFFIX,${domain},Gemini`);
+    assert.ok(ruleIndex > domestic && ruleIndex < google, `${domain} must route through Gemini before broad Google`);
+  }
   assert.ok(google > claude && google > microsoft && google > apple && google > fcm);
   assert.ok(index('GEOIP,CN,国内直连') > google);
   assert.equal(cfg['proxy-groups'].find((g) => g.name === 'Claude-严选').proxies.length, 1);

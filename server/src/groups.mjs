@@ -425,6 +425,16 @@ export class GroupBuilder {
       'DOMAIN,accounts.google.com,Gemini',
       'DOMAIN-SUFFIX,deepmind.com,Gemini',
       'DOMAIN-SUFFIX,deepmind.google,Gemini',
+      // Gemini Android app backends observed from the device. Keep these on
+      // Gemini so the app does not fall through to FCM or broad Google.
+      'DOMAIN-SUFFIX,robinfrontend-pa.googleapis.com,Gemini',
+      'DOMAIN-SUFFIX,signaler-pa.googleapis.com,Gemini',
+      'DOMAIN-SUFFIX,play-fe.googleapis.com,Gemini',
+      'DOMAIN-SUFFIX,play.googleapis.com,Gemini',
+      'DOMAIN-SUFFIX,android.googleapis.com,Gemini',
+      'DOMAIN-SUFFIX,firebaselogging.googleapis.com,Gemini',
+      'DOMAIN-SUFFIX,notifications-ueeshp-pa.googleapis.com,Gemini',
+      'DOMAIN-SUFFIX,firebaseinstallations.googleapis.com,Gemini',
 
       // Claude Code / Claude web / Anthropic API. This group is hard-gated by
       // api.anthropic.com + claude.ai + platform.claude.com + sso.claude.com.
