@@ -50,12 +50,14 @@
 
 ## 云端自动刷新与双内核校验
 
-GitHub Actions 按 `*/30 * * * *`（每小时 00 分和 30 分）自动调度全量实测：
+已部署的 Cloudflare Worker 负责定时：其 `*/30 * * * *` cron handler 每 30 分钟调用本工作流的 `workflow_dispatch`，再由 GitHub Actions 在 Ubuntu、Node.js 24、Linux `mihomo` 和 Linux `sing-box` 上执行全量实测：
 
 1. 从 GitHub Secrets 读取私有上游源，经规范化与 HMAC 指纹去重生成候选集。
 2. 逐节点实测真实出口 IP、ASN/机房属性及五类业务探针。
 3. 同步渲染 Mihomo YAML 与 sing-box 1.12+ JSON，执行结构审计以及原生 `mihomo -t` 和 `sing-box check` 校验。
 4. 校验通过后原子部署至 Cloudflare Workers 边缘节点。
+
+工作流仍保留 `workflow_dispatch` 供手动刷新。GitHub Actions 自带的 `schedule` 已关闭，避免 Cloudflare 定时器和 GitHub 定时器重复触发。
 
 本地开发与契约测试（需 Node.js 24）：
 
@@ -71,6 +73,7 @@ cd server && npm ci && node --test
 | GitHub Actions Secrets | `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN` | 部署边缘 Worker 并同步运行时密钥 |
 | GitHub Actions Secrets | `GNS_EXTERNAL_URL`、`GNS_WORKER_ROUTE`、`GNS_WORKER_ZONE` | 边缘服务访问地址、Worker 路由规则与所属 Cloudflare Zone |
 | GitHub Actions Secrets | `GNS_TOKEN`、`GNS_ADMIN_TOKEN` | `/sub`、`/singbox`、`/status` 与 `/admin/nodes` 访问鉴权令牌 |
+| GitHub Actions Secrets | `GH_WORKFLOW_TRIGGER_TOKEN` | 由已部署 Worker 每 30 分钟调用本工作流；部署时写入 Worker 的 `GITHUB_TRIGGER_TOKEN`。 |
 | 可选 Secrets | `GNS_AI_STUDIO_API_KEY`、`GNS_ANTIGRAVITY_TOKEN` | 开启带凭据的 AI Studio 与 AntiGravity 深度探测 |
 
 仓库中的 [sources.json](server/config/sources.json) 仅为空模板。所有真实上游地址、订阅令牌与生成产物均包含敏感凭据，切勿提交至公开仓库。

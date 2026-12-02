@@ -6,8 +6,6 @@ on:
     paths:
       - 'server/**'
       - '.github/workflows/deploy-gns-container.yml'
-  schedule:
-    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -38,6 +36,8 @@ jobs:
         env:
           GNS_WORKER_ROUTE: ${{ secrets.GNS_WORKER_ROUTE }}
           GNS_WORKER_ZONE: ${{ secrets.GNS_WORKER_ZONE }}
+          GITHUB_TRIGGER_REPO: ${{ github.repository }}
+          GITHUB_TRIGGER_WORKFLOW: deploy-gns-container.yml
         run: |
           set -eu
           : "${GNS_WORKER_ROUTE:?Missing GNS_WORKER_ROUTE}" "${GNS_WORKER_ZONE:?Missing GNS_WORKER_ZONE}"
@@ -46,6 +46,12 @@ jobs:
           import { readFileSync } from 'node:fs';
           const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
           config.routes = [{ pattern: process.env.GNS_WORKER_ROUTE, zone_name: process.env.GNS_WORKER_ZONE }];
+          config.vars = {
+            ...(config.vars || {}),
+            GITHUB_TRIGGER_REPO: process.env.GITHUB_TRIGGER_REPO,
+            GITHUB_TRIGGER_WORKFLOW: process.env.GITHUB_TRIGGER_WORKFLOW,
+            GITHUB_TRIGGER_REF: 'main',
+          };
           process.stdout.write(JSON.stringify(config));
           JS
 
@@ -92,7 +98,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npx --yes wrangler@latest deploy --config wrangler.private.json > /dev/null 2>&1 || {
+          npx --yes wrangler@latest deploy --config wrangler.private.json --triggers "*/30 * * * *" > /dev/null 2>&1 || {
             echo "::error::Worker deployment failed"
             exit 1
           }
@@ -107,8 +113,10 @@ jobs:
           GNS_SOURCES_JSON: ${{ secrets.GNS_SOURCES_JSON }}
           GNS_AI_STUDIO_API_KEY: ${{ secrets.GNS_AI_STUDIO_API_KEY }}
           GNS_ANTIGRAVITY_TOKEN: ${{ secrets.GNS_ANTIGRAVITY_TOKEN }}
+          GH_WORKFLOW_TRIGGER_TOKEN: ${{ secrets.GH_WORKFLOW_TRIGGER_TOKEN }}
         run: |
           set -euo pipefail
+          : "${GH_WORKFLOW_TRIGGER_TOKEN:?Missing GH_WORKFLOW_TRIGGER_TOKEN}"
           put_secret() {
             name="$1"
             value="$2"
@@ -124,3 +132,4 @@ jobs:
           put_secret GNS_SOURCES_JSON "$GNS_SOURCES_JSON"
           put_secret GNS_AI_STUDIO_API_KEY "$GNS_AI_STUDIO_API_KEY"
           put_secret GNS_ANTIGRAVITY_TOKEN "$GNS_ANTIGRAVITY_TOKEN"
+          put_secret GITHUB_TRIGGER_TOKEN "$GH_WORKFLOW_TRIGGER_TOKEN"

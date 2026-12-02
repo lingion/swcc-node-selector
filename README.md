@@ -48,12 +48,14 @@ See [Mihomo builder](server/src/groups.mjs), [sing-box builder](server/src/singb
 
 ## Cloud refresh & verification
 
-GitHub Actions runs a scheduled full probe every 30 minutes (`00` and `30` minutes past every hour) on Ubuntu with Node.js 24, Linux `mihomo`, and Linux `sing-box`:
+The deployed Cloudflare Worker owns the timer: its `*/30 * * * *` cron handler dispatches this workflow every 30 minutes. GitHub Actions then runs the full probe on Ubuntu with Node.js 24, Linux `mihomo`, and Linux `sing-box`:
 
 1. Fetches private upstream sources from Secrets and normalizes/deduplicates candidate nodes via HMAC fingerprints.
 2. Probes egress IP, ASN/facility metadata, and all service quality gates.
 3. Compiles both Mihomo YAML and sing-box 1.12+ JSON, runs structural audits plus native `mihomo -t` and `sing-box check`.
 4. Publishes verified artifacts to Cloudflare Workers.
+
+The workflow keeps `workflow_dispatch` for manual refreshes. The GitHub Actions `schedule` trigger is intentionally disabled so the Cloudflare timer is the single recurring trigger and cannot create duplicate runs.
 
 To run the local contract test suite (Node.js 24):
 
@@ -69,6 +71,7 @@ cd server && npm ci && node --test
 | GitHub Actions Secrets | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Deploy the edge Worker and synchronize runtime secrets. |
 | GitHub Actions Secrets | `GNS_EXTERNAL_URL`, `GNS_WORKER_ROUTE`, `GNS_WORKER_ZONE` | Private Worker URL, route pattern, and Cloudflare zone. |
 | GitHub Actions Secrets | `GNS_TOKEN`, `GNS_ADMIN_TOKEN` | Authentication tokens for `/sub`, `/singbox`, `/status`, and `/admin/nodes`. |
+| GitHub Actions Secrets | `GH_WORKFLOW_TRIGGER_TOKEN` | Token used by the deployed Worker to dispatch this workflow every 30 minutes; it is stored in the Worker as `GITHUB_TRIGGER_TOKEN`. |
 | Optional Secrets | `GNS_AI_STUDIO_API_KEY`, `GNS_ANTIGRAVITY_TOKEN` | Enable authenticated AI Studio and AntiGravity checks. |
 
 The tracked [sources.json](server/config/sources.json) is an empty template. Keep upstream credentials and personal profile URLs strictly private.

@@ -4,7 +4,7 @@
 
 The probe engine must run inside a Linux environment. It launches `mihomo`, creates local SOCKS listeners, uses SQLite, and performs the Google checks through each candidate proxy. A plain Worker cannot replace that runtime without reimplementing the supported proxy protocols.
 
-The production path therefore runs the existing Node probe service on a GitHub-hosted runner every 30 minutes, generates a checked artifact, and deploys that artifact to a normal Cloudflare Worker. The retired Nodaroo server is not part of this path. A separately managed subscription facade authenticates its clients and forwards requests to the edge Worker.
+The production path therefore runs the existing Node probe service on a GitHub-hosted runner every 30 minutes, generates a checked artifact, and deploys that artifact to a normal Cloudflare Worker. The deployed edge Worker owns the recurring timer and calls GitHub's `workflow_dispatch` API; GitHub Actions' own `schedule` trigger is disabled to prevent duplicate runs. The retired Nodaroo server is not part of this path. A separately managed subscription facade authenticates its clients and forwards requests to the edge Worker.
 
 ```text
 Generation: GitHub Actions (Node 24 + mihomo + SQLite)
@@ -29,6 +29,7 @@ Delivery:   Mihomo client -> subscription facade -> gns-edge
 - `edge-worker/index.js`: serves the generated YAML and ledger through the Cloudflare Worker.
 - `wrangler.jsonc`: provides the public template for the deployment config.
 - `src/main.mjs`: adds runtime environment overrides while preserving local JSON defaults.
+- `GH_WORKFLOW_TRIGGER_TOKEN`: the GitHub Actions repository secret containing a token allowed to dispatch this repository's workflow. The deployment writes it into the Cloudflare Worker as `GITHUB_TRIGGER_TOKEN`; the `GITHUB_*` name is intentionally not used as a GitHub Actions secret because that prefix is reserved.
 
 ## Secrets required before deployment
 
@@ -50,6 +51,6 @@ Set these as GitHub repository secrets. Do not commit them:
 3. The runner runs `scripts/generate-once.mjs` with the source and probe secrets.
 4. The runner deploys the generated edge Worker with `wrangler deploy`.
 5. The configured Worker route serves the generated YAML and ledger.
-6. Verify `/healthz`, `/sub/<token>`, `/status/<token>`, and `/admin/nodes`. Scheduled refresh runs at the top of every sixth UTC hour.
+6. Verify `/healthz`, `/sub/<token>`, `/status/<token>`, and `/admin/nodes`. The Cloudflare cron trigger dispatches the workflow every 30 minutes; `POST /admin/refresh` remains available for an authorized manual dispatch.
 
 The workflow is designed so the probe and Wrangler deploy run only on the GitHub-hosted runner. No Nodaroo server, local Docker daemon or local mihomo artifact is required.
