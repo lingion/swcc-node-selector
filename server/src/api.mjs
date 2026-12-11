@@ -9,6 +9,17 @@ function safeTokenEqual(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
+// A corrupt JSON column must degrade to the fallback value, not throw: the
+// admin ledger writes headers before serializing the body, so an exception
+// mid-serialization leaves the response hanging (headers already sent).
+function safeParseJson(text, fallback) {
+  try {
+    return JSON.parse(text || JSON.stringify(fallback));
+  } catch {
+    return fallback;
+  }
+}
+
 function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -20,8 +31,8 @@ function escapeHtml(str) {
 function renderNodesHtml(nodes, statusMeta) {
   const rows = nodes
     .map((n) => {
-      const details = JSON.parse(n.gemini_details_json || '{}');
-      const sources = JSON.parse(n.intel_sources_json || '[]').join(', ');
+      const details = safeParseJson(n.gemini_details_json, {});
+      const sources = safeParseJson(n.intel_sources_json, []).join(', ');
       const badge = (tier) => {
         if (tier === 'STRICT') return '<span class="ok">严选</span>';
         if (tier === 'FALLBACK') return '<span class="warn">非严选</span>';
@@ -67,7 +78,7 @@ function renderNodesHtml(nodes, statusMeta) {
 <body>
   <h1>Gemini Node Selector 服务端实时节点状态台账</h1>
   <div class="meta">
-    状态: ${escapeHtml(statusMeta.run_state)} | 最近完成: ${escapeHtml(statusMeta.last_finished_at || 'N/A')} | 活跃实测节点: ${nodes.length} | AntiGravity 严选: ${nodes.filter((n) => JSON.parse(n.gemini_details_json || '{}').antigravity_tier === 'STRICT').length} | Gemini 合格: ${nodes.filter((n) => n.gemini_status === 'PASS').length} | Google 可达: ${nodes.filter((n) => ['STRICT', 'FALLBACK'].includes(JSON.parse(n.gemini_details_json || '{}').google_tier)).length}
+    状态: ${escapeHtml(statusMeta.run_state)} | 最近完成: ${escapeHtml(statusMeta.last_finished_at || 'N/A')} | 活跃实测节点: ${nodes.length} | AntiGravity 严选: ${nodes.filter((n) => safeParseJson(n.gemini_details_json, {}).antigravity_tier === 'STRICT').length} | Gemini 合格: ${nodes.filter((n) => n.gemini_status === 'PASS').length} | Google 可达: ${nodes.filter((n) => ['STRICT', 'FALLBACK'].includes(safeParseJson(n.gemini_details_json, {}).google_tier)).length}
   </div>
   <table>
     <thead>
@@ -185,8 +196,8 @@ export function createApiServer({ orchestrator, storage, settings }) {
             run_state: orchestrator.lastRunStatus,
             nodes: nodes.map((n) => ({
               ...n,
-              gemini_details: JSON.parse(n.gemini_details_json || '{}'),
-              intel_sources: JSON.parse(n.intel_sources_json || '[]'),
+              gemini_details: safeParseJson(n.gemini_details_json, {}),
+              intel_sources: safeParseJson(n.intel_sources_json, []),
             })),
           }, null, 2));
         } else {
