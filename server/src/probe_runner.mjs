@@ -906,7 +906,11 @@ export class ProbeRunner {
 
   async probeAllNodes(nodeMetas, forceReprobe = false) {
     console.log(`[probe] Starting server-side probe across ${nodeMetas.length} candidate nodes (workers=${this.maxWorkers}, force=${forceReprobe})...`);
-    const results = [];
+    // Results are placed by input index, not completion order: node naming in
+    // both builders assigns per-(country,city,facility) sequence numbers in
+    // iteration order, so completion-order output would rename nodes on every
+    // refresh and break pinned selections / store-selected persistence.
+    const results = new Array(nodeMetas.length);
     let index = 0;
 
     const runWorker = async (workerId) => {
@@ -915,7 +919,7 @@ export class ProbeRunner {
         if (idx >= nodeMetas.length) break;
         const meta = nodeMetas[idx];
         const res = await this.probeSingleNode(meta, workerId, forceReprobe);
-        results.push(res);
+        results[idx] = res;
 
         if (this.storage && res.success && res.egress_ip && !res.cached) {
           this.storage.upsertNode({
