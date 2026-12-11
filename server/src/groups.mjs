@@ -43,6 +43,13 @@ function sanitizeName(name) {
     .slice(0, 62);
 }
 
+// A DOMAIN-SUFFIX payload is comma-delimited inside a rule line and must be a
+// bare hostname: commas, whitespace or control characters would shift the rule
+// target column and produce an invalid config that mihomo -t rejects.
+export function isRuleSafeDomain(d) {
+  return typeof d === 'string' && /^[A-Za-z0-9*_.-]+$/.test(d);
+}
+
 /**
  * Generates automatic node names strictly from probed egress IP & facility confidence
  * and compiles 3-layer Mihomo strategy groups + rules with zero DIRECT leakage.
@@ -393,8 +400,8 @@ export class GroupBuilder {
     );
 
     // Rules strictly ordered per Section 7.3, 8.1 & Antigravity endpoints
-    const adWhitelistRules = (options.adWhitelist || []).map((d) => `DOMAIN-SUFFIX,${d},国内直连`);
-    const adBlacklistRules = (options.adBlacklist || []).map((d) => `DOMAIN-SUFFIX,${d},广告拦截`);
+    const adWhitelistRules = (options.adWhitelist || []).filter(isRuleSafeDomain).map((d) => `DOMAIN-SUFFIX,${d},国内直连`);
+    const adBlacklistRules = (options.adBlacklist || []).filter(isRuleSafeDomain).map((d) => `DOMAIN-SUFFIX,${d},广告拦截`);
 
     const rules = [
       'AND,((NETWORK,udp),(DST-PORT,443)),REJECT',

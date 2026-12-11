@@ -28,6 +28,8 @@ const URLTEST_IDLE_TIMEOUT = '5m';
 const SRS_HOST = 'cdn.jsdelivr.net';
 const SRS_BASE = ['https', '://', SRS_HOST, '/gh/MetaCubeX/meta-rules-dat@sing/geo'].join('');
 
+import { isRuleSafeDomain } from './groups.mjs';
+
 function sanitizeName(name) {
   return String(name || '')
     .replace(/[:{}\[\],&*#?|<>!=%@`"'\\]/g, '')
@@ -556,11 +558,13 @@ export class SingBoxBuilder {
       { network: 'udp', port: 443, action: 'reject' },
     ];
 
-    const adWhitelist = options.adWhitelist || [];
+    // Same hostname sanity gate as the Mihomo builder: malformed entries
+    // (commas, whitespace, empty strings) are not valid domain_suffix values.
+    const adWhitelist = (options.adWhitelist || []).filter(isRuleSafeDomain);
     if (adWhitelist.length > 0) {
       rules.push({ domain_suffix: adWhitelist, outbound: '国内直连' });
     }
-    const adBlacklist = options.adBlacklist || [];
+    const adBlacklist = (options.adBlacklist || []).filter(isRuleSafeDomain);
     if (adBlacklist.length > 0) {
       rules.push({ domain_suffix: adBlacklist, action: 'reject' });
     }
