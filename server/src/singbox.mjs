@@ -375,13 +375,15 @@ export class SingBoxBuilder {
       if (seenNames.has(baseName)) {
         // Appending "-x" then re-truncating to 62 chars is a no-op once the
         // name is already at the cap (infinite loop). Carve the suffix out of
-        // the capped stem instead so every candidate is distinct.
-        const stem = baseName.slice(0, 58);
+        // the capped stem instead so every candidate is distinct. The stem
+        // must shrink with the counter width: a fixed 58-char stem overflows
+        // the 62-char cap once the counter reaches 3 digits (100+ collisions).
+        const capped = baseName;
         let dedup = 2;
-        baseName = `${stem}-x${dedup}`;
+        baseName = `${capped.slice(0, 62 - `-x${dedup}`.length)}-x${dedup}`;
         while (seenNames.has(baseName)) {
           dedup++;
-          baseName = `${stem}-x${dedup}`;
+          baseName = `${capped.slice(0, 62 - `-x${dedup}`.length)}-x${dedup}`;
         }
       }
 
