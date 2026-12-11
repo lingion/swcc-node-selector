@@ -234,6 +234,13 @@ export function createApiServer({ orchestrator, storage, settings }) {
       res.end(JSON.stringify({ error: 'Not found' }));
     } catch (err) {
       console.error('[api] Request error:', err);
+      // Headers may already be sent (error thrown mid-body serialization);
+      // a second writeHead would throw ERR_HTTP_HEADERS_SENT and leave the
+      // connection hanging forever.
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Internal server error' }));
     }
