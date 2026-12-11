@@ -370,8 +370,17 @@ export class SingBoxBuilder {
       else if (grade === 'D') facLabel = res.asn > 0 ? `Unknown-AS${res.asn}` : 'Unknown';
 
       let baseName = sanitizeName(`${cc}-${city}-${facLabel}-${lastOctet}-${String(seq).padStart(2, '0')}`);
-      while (seenNames.has(baseName)) {
-        baseName = `${baseName}-x`.slice(0, 62);
+      if (seenNames.has(baseName)) {
+        // Appending "-x" then re-truncating to 62 chars is a no-op once the
+        // name is already at the cap (infinite loop). Carve the suffix out of
+        // the capped stem instead so every candidate is distinct.
+        const stem = baseName.slice(0, 58);
+        let dedup = 2;
+        baseName = `${stem}-x${dedup}`;
+        while (seenNames.has(baseName)) {
+          dedup++;
+          baseName = `${stem}-x${dedup}`;
+        }
       }
 
       const converted = toSingBoxOutbound(rawNode, baseName);
