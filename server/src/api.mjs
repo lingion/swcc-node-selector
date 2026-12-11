@@ -12,12 +12,18 @@ function safeTokenEqual(provided, expected) {
 // A corrupt JSON column must degrade to the fallback value, not throw: the
 // admin ledger writes headers before serializing the body, so an exception
 // mid-serialization leaves the response hanging (headers already sent).
+// Parseable-but-wrong-shaped values (literal null, object where an array is
+// expected) must degrade too, or property access / .join still throws.
 function safeParseJson(text, fallback) {
+  let parsed;
   try {
-    return JSON.parse(text || JSON.stringify(fallback));
+    parsed = JSON.parse(text || JSON.stringify(fallback));
   } catch {
     return fallback;
   }
+  if (Array.isArray(fallback)) return Array.isArray(parsed) ? parsed : fallback;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback;
+  return parsed;
 }
 
 function escapeHtml(str) {

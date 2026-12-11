@@ -60,3 +60,39 @@ test('admin nodes endpoints survive a corrupt details row and still list every n
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('admin ledger also survives valid JSON of the wrong shape (null details / object sources)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gns-adminshape-test-'));
+  let server;
+  try {
+    const storage = new Storage(path.join(tmpDir, 'state.sqlite3'));
+    seedCorruptRow(storage);
+    // Parseable but wrong-typed columns: manual edit / bad migration writes
+    // literal null into details and an object into sources.
+    storage.db.prepare('UPDATE nodes SET gemini_details_json = ? WHERE fingerprint = ?').run('null', 'fp-badrow');
+    storage.db.prepare('UPDATE nodes SET intel_sources_json = ? WHERE fingerprint = ?').run('{}', 'fp-goodrow');
+    const orchestrator = { lastRunStatus: { state: 'idle', last_finished_at: null } };
+    const settings = { server: { token: 'tok-a' } };
+    server = createApiServer({ orchestrator, storage, settings });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    const jsonRes = await fetch(`${base}/admin/nodes?token=tok-a&format=json`);
+    assert.equal(jsonRes.status, 200);
+    const body = await jsonRes.json();
+    assert.equal(body.nodes.length, 2);
+    const bad = body.nodes.find((n) => n.fingerprint === 'fp-badrow');
+    assert.deepEqual(bad.gemini_details, {}, 'null details degrade to empty object');
+    const objSrc = body.nodes.find((n) => n.fingerprint === 'fp-goodrow');
+    assert.deepEqual(objSrc.intel_sources, [], 'object sources degrade to empty array');
+
+    const htmlRes = await fetch(`${base}/admin/nodes?token=tok-a`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes('fp-badro'), 'null-details row still rendered');
+    assert.ok(html.includes('fp-goodr'), 'object-sources row still rendered');
+  } finally {
+    if (server) await new Promise((r) => server.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
