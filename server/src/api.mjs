@@ -127,6 +127,15 @@ export function createApiServer({ orchestrator, storage, settings }) {
           result = await orchestrator.generateSubscription({ forceRefresh: true });
         }
 
+        if (isSingBoxRoute && !result.singbox) {
+          // No sing-box snapshot could be served (missing cache + failed
+          // pipeline). An empty 200 body would be saved by clients as a valid
+          // config and wipe their outbounds; fail loudly instead.
+          res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' });
+          res.end(JSON.stringify({ error: 'sing-box subscription unavailable', reason: result.meta?.fallback_reason || 'no sing-box snapshot' }));
+          return;
+        }
+
         res.writeHead(200, {
           'Content-Type': isSingBoxRoute ? 'application/json; charset=utf-8' : 'text/yaml; charset=utf-8',
           'Content-Disposition': isSingBoxRoute ? 'attachment; filename="Gemini-Node-Selector.singbox.json"' : 'attachment; filename="Gemini-Node-Selector.yaml"',
