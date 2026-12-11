@@ -302,9 +302,19 @@ export class ProbeRunner {
     if (!forceReprobe && this.storage) {
       const existing = this.storage.getNode(fp);
       if (existing && existing.egress_ip && existing.gemini_last_checked > 0) {
-        const cachedDetails = JSON.parse(existing.gemini_details_json || '{}');
+        // A corrupt JSON column (partial write / manual edit) must degrade to
+        // a cache miss, not throw: an exception here escapes the worker loop
+        // and aborts the whole probe batch.
+        let cachedDetails = null;
+        let cachedSources = [];
+        try {
+          cachedDetails = JSON.parse(existing.gemini_details_json || '{}');
+          cachedSources = JSON.parse(existing.intel_sources_json || '[]');
+        } catch {
+          cachedDetails = null;
+        }
         const ttl = existing.gemini_status === 'PASS' ? this.passTtl : this.failTtl;
-        if (cachedDetails.probe_version === PROBE_VERSION && nowSec - existing.gemini_last_checked < ttl) {
+        if (cachedDetails && cachedDetails.probe_version === PROBE_VERSION && nowSec - existing.gemini_last_checked < ttl) {
           return {
             success: true,
             cached: true,
@@ -324,7 +334,7 @@ export class ProbeRunner {
             is_datacenter: Boolean(existing.is_datacenter),
             facility_name: existing.facility_name,
             facility_confidence: existing.facility_confidence,
-            intel_sources: JSON.parse(existing.intel_sources_json || '[]'),
+            intel_sources: cachedSources,
             gemini_status: existing.gemini_status,
             gemini_tier: cachedDetails.gemini_tier || (existing.gemini_status === 'PASS' ? 'FALLBACK' : 'FAIL'),
             antigravity_tier: cachedDetails.antigravity_tier || 'FAIL',
