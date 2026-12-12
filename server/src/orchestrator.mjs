@@ -34,9 +34,12 @@ export class Orchestrator {
     const singboxCacheKey = 'sub_probed_singbox_json';
     if (!forceRefresh && !forceReprobe) {
       const cached = this.storage.getSubCache(cacheKey, false);
-      if (cached) {
-        const cachedSb = this.storage.getSubCache(singboxCacheKey, true);
-        return { yaml: cached.value, singbox: cachedSb?.value || null, meta: { ...cached.meta, cached: true, stale: false } };
+      // The sing-box snapshot must be fresh too: serving an expired (or
+      // missing) sing-box body alongside fresh YAML would publish a stale
+      // second-kernel config marked stale: false. Regenerate both instead.
+      const cachedSb = this.storage.getSubCache(singboxCacheKey, false);
+      if (cached && cachedSb) {
+        return { yaml: cached.value, singbox: cachedSb.value, meta: { ...cached.meta, cached: true, stale: false } };
       }
     }
 

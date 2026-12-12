@@ -43,6 +43,13 @@ function sanitizeName(name) {
     .slice(0, 62);
 }
 
+// A DOMAIN-SUFFIX payload is comma-delimited inside a rule line and must be a
+// bare hostname: commas, whitespace or control characters would shift the rule
+// target column and produce an invalid config that mihomo -t rejects.
+export function isRuleSafeDomain(d) {
+  return typeof d === 'string' && /^[A-Za-z0-9*_.-]+$/.test(d);
+}
+
 /**
  * Generates automatic node names strictly from probed egress IP & facility confidence
  * and compiles 3-layer Mihomo strategy groups + rules with zero DIRECT leakage.
@@ -205,9 +212,19 @@ export class GroupBuilder {
       else if (grade === 'D') facLabel = res.asn > 0 ? `Unknown-AS${res.asn}` : `Unknown`;
 
       let baseName = sanitizeName(`${cc}-${city}-${facLabel}-${lastOctet}-${String(seq).padStart(2, '0')}`);
-      while (seenNames.has(baseName)) {
-        const alt = `${baseName}-x`;
-        baseName = alt.slice(0, 62);
+      if (seenNames.has(baseName)) {
+        // Appending "-x" then re-truncating to 62 chars is a no-op once the
+        // name is already at the cap (infinite loop). Carve the suffix out of
+        // the capped stem instead so every candidate is distinct. The stem
+        // must shrink with the counter width: a fixed 58-char stem overflows
+        // the 62-char cap once the counter reaches 3 digits (100+ collisions).
+        const capped = baseName;
+        let dedup = 2;
+        baseName = `${capped.slice(0, 62 - `-x${dedup}`.length)}-x${dedup}`;
+        while (seenNames.has(baseName)) {
+          dedup++;
+          baseName = `${capped.slice(0, 62 - `-x${dedup}`.length)}-x${dedup}`;
+        }
       }
       seenNames.add(baseName);
 
@@ -385,8 +402,8 @@ export class GroupBuilder {
     );
 
     // Rules strictly ordered per Section 7.3, 8.1 & Antigravity endpoints
-    const adWhitelistRules = (options.adWhitelist || []).map((d) => `DOMAIN-SUFFIX,${d},国内直连`);
-    const adBlacklistRules = (options.adBlacklist || []).map((d) => `DOMAIN-SUFFIX,${d},广告拦截`);
+    const adWhitelistRules = (options.adWhitelist || []).filter(isRuleSafeDomain).map((d) => `DOMAIN-SUFFIX,${d},国内直连`);
+    const adBlacklistRules = (options.adBlacklist || []).filter(isRuleSafeDomain).map((d) => `DOMAIN-SUFFIX,${d},广告拦截`);
 
     const rules = [
       'AND,((NETWORK,udp),(DST-PORT,443)),REJECT',

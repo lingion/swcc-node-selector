@@ -28,6 +28,8 @@ const URLTEST_IDLE_TIMEOUT = '5m';
 const SRS_HOST = 'cdn.jsdelivr.net';
 const SRS_BASE = ['https', '://', SRS_HOST, '/gh/MetaCubeX/meta-rules-dat@sing/geo'].join('');
 
+import { isRuleSafeDomain } from './groups.mjs';
+
 function sanitizeName(name) {
   return String(name || '')
     .replace(/[:{}\[\],&*#?|<>!=%@`"'\\]/g, '')
@@ -370,8 +372,19 @@ export class SingBoxBuilder {
       else if (grade === 'D') facLabel = res.asn > 0 ? `Unknown-AS${res.asn}` : 'Unknown';
 
       let baseName = sanitizeName(`${cc}-${city}-${facLabel}-${lastOctet}-${String(seq).padStart(2, '0')}`);
-      while (seenNames.has(baseName)) {
-        baseName = `${baseName}-x`.slice(0, 62);
+      if (seenNames.has(baseName)) {
+        // Appending "-x" then re-truncating to 62 chars is a no-op once the
+        // name is already at the cap (infinite loop). Carve the suffix out of
+        // the capped stem instead so every candidate is distinct. The stem
+        // must shrink with the counter width: a fixed 58-char stem overflows
+        // the 62-char cap once the counter reaches 3 digits (100+ collisions).
+        const capped = baseName;
+        let dedup = 2;
+        baseName = `${capped.slice(0, 62 - `-x${dedup}`.length)}-x${dedup}`;
+        while (seenNames.has(baseName)) {
+          dedup++;
+          baseName = `${capped.slice(0, 62 - `-x${dedup}`.length)}-x${dedup}`;
+        }
       }
 
       const converted = toSingBoxOutbound(rawNode, baseName);
@@ -547,11 +560,13 @@ export class SingBoxBuilder {
       { network: 'udp', port: 443, action: 'reject' },
     ];
 
-    const adWhitelist = options.adWhitelist || [];
+    // Same hostname sanity gate as the Mihomo builder: malformed entries
+    // (commas, whitespace, empty strings) are not valid domain_suffix values.
+    const adWhitelist = (options.adWhitelist || []).filter(isRuleSafeDomain);
     if (adWhitelist.length > 0) {
       rules.push({ domain_suffix: adWhitelist, outbound: '国内直连' });
     }
-    const adBlacklist = options.adBlacklist || [];
+    const adBlacklist = (options.adBlacklist || []).filter(isRuleSafeDomain);
     if (adBlacklist.length > 0) {
       rules.push({ domain_suffix: adBlacklist, action: 'reject' });
     }
